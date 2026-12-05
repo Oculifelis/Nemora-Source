@@ -1,0 +1,16 @@
+/DECISIONS.md
+__pycache__/
+tools/web.json
+/tools/out/
+/.gradle/
+/build/
+/runs/
+/evidence/
+*.log
+/run/
+/logs-*.txt
+/logs-*.png
+/docs/pages/old/
+/docs/pages/PITCH-CHECK-*.md
+/docs/pages/screenshots/
+/review-shots/

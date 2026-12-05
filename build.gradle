@@ -1,0 +1,99 @@
+plugins {
+ id 'java-library'
+ id 'net.neoforged.moddev' version '2.0.148' apply false
+ id 'net.neoforged.moddev.legacyforge' version '2.0.148' apply false
+}
+ext.mcTarget=providers.gradleProperty('mcTarget').getOrElse('26.1.2')
+ext.classic=mcTarget=='1.20.1'
+ext.loaderVersion=['1.20.1':'1.20.1-47.4.28','1.21.1':'21.1.262','26.1.2':'26.1.2.122','26.2':'26.2.0.93'][mcTarget]
+if(loaderVersion==null) throw new GradleException("Unsupported Minecraft target '${mcTarget}'")
+apply plugin: classic?'net.neoforged.moddev.legacyforge':'net.neoforged.moddev'
+version="0.1.0+${mcTarget}"
+group='dev.nemora'
+base.archivesName="nemora-${classic?'forge':'neoforge'}"
+layout.buildDirectory=file("build/${mcTarget}")
+java.toolchain.languageVersion=JavaLanguageVersion.of(classic?17:mcTarget=='1.21.1'?21:25)
+repositories {
+ maven {url='https://www.cursemaven.com'}
+ maven {url='https://maven.theillusivec4.top/';content {includeGroup 'top.theillusivec4.curios'}}
+ maven {url='https://maven.blamejared.com/';content {includeGroup 'mezz.jei';includeGroup 'net.mezzdev.config'}}
+}
+ext.jeiVersion=['1.20.1':'15.70.0.221','1.21.1':'19.64.0.455','26.1.2':'29.47.0.111','26.2':'30.42.0.237'][mcTarget]
+tasks.register('prepareSources',Exec) {
+ inputs.dir('common');inputs.dir('tools');inputs.dir('validation')
+ outputs.dir(layout.buildDirectory.dir('generated'))
+ def galleryTheme=findProperty('galleryTheme')?:'R' // which shipped theme(s) the client look check shows, a code or comma list
+ inputs.property('galleryTheme',galleryTheme)
+ inputs.property('shipThemes',System.getenv('GROVES_SHIP_THEMES')?:'') // GROVES_SHIP_THEMES=all or a comma list, see tools/check_web.py
+ commandLine 'python','-B','tools/prepare.py',mcTarget,galleryTheme
+}
+sourceSets.main.java.setSrcDirs(["build/${mcTarget}/generated/java"])
+sourceSets.main.resources.setSrcDirs(["build/${mcTarget}/generated/resources"])
+tasks.named('compileJava'){dependsOn 'prepareSources'}
+tasks.named('processResources'){dependsOn 'prepareSources'}
+tasks.withType(JavaCompile).configureEach {options.encoding='UTF-8';options.compilerArgs+=['-Xmaxerrs','100']}
+tasks.withType(Jar).configureEach {preserveFileTimestamps=false;reproducibleFileOrder=true}
+tasks.named('jar') {manifest.attributes('Implementation-Title':'Nemora','Implementation-Version':project.version.toString())}
+def env=extensions.getByName(classic?'legacyForge':'neoForge')
+env.with {
+ version=loaderVersion
+ runs {
+  client {client();gameDirectory=file("runs/${mcTarget}/client");programArguments.addAll '--width','1280','--height','800'}
+  server {server();gameDirectory=file("runs/${mcTarget}/server");programArgument '--nogui'}
+  configureEach {jvmArgument '-Xmx2G';jvmArgument '-XX:ActiveProcessorCount=4';logLevel=org.slf4j.event.Level.INFO}
+ }
+ mods {nemora {sourceSet(sourceSets.main)}}
+}
+// Sibling repos build the required mods; their jars are used straight from their build folders.
+def loader=classic?'forge':'neoforge'
+// -PtreesLibs=<dir>: build and test against a Complicated Trees release jar (complicated_trees-<mc>-<version>.jar) in that folder
+def treesLibs=providers.gradleProperty('treesLibs').orNull
+def trees=treesLibs!=null?file(treesLibs).listFiles().find{it.name.startsWith("complicated_trees-${mcTarget}-")&&it.name.endsWith('.jar')}:["complicated_trees-${mcTarget}-0.2.0-shapes.3.jar","complicated-trees-${loader}-0.2.0-shapes.3+${mcTarget}.jar"].collect{file("../ComplicatedTrees/build/${mcTarget}/libs/${it}")}.with{l->l.find{it.exists()}?:l[0]}
+def fundamentumDir=classic?'forge-1.20.1':"neoforge-${mcTarget}"
+def fundamentum=["fundamentum-${mcTarget}-1.31.0.jar","fundamentum-${loader}-1.31.0+${mcTarget}.jar"].collect{file("../Fundamentum/${fundamentumDir}/build/libs/${it}")}.with{l->l.find{it.exists()}?:l[0]}
+def curios=['1.20.1':'5.14.1+1.20.1','1.21.1':'9.5.1+1.21.1','26.1.2':'15.0.0+26.1.2','26.2':'16.0.0+26.2'][mcTarget]
+dependencies {
+ if(classic) {
+  // moddev's legacyforge remapping skips local flatDir jars, so tools/check_server.py writes copies of the Trees and
+  // Fundamentum jars already in official names to build/1.20.1/devdeps (tools/devjar.py). Compiling needs only Trees' own classes.
+  def dev={f->def d=file("build/1.20.1/devdeps/${f.name}");d.exists()?d:f}
+  compileOnly files(trees)
+  runtimeOnly files(dev(trees))
+  modImplementation 'curse.maven:complicated-bees-1100137:8277762'
+  runtimeOnly files(dev(fundamentum))
+  modRuntimeOnly "top.theillusivec4.curios:curios-forge:${curios}"
+ } else {
+  implementation files(trees)
+  implementation files(mcTarget=='1.21.1'?'../ComplicatedTrees/dependencies/complicated_bees-1.21.1-3.6.2.jar':"../ComplicatedTrees/dependencies/complicated_bees-neoforge-3.6.2+${mcTarget}-port.1.jar")
+  runtimeOnly files(fundamentum)
+  runtimeOnly "top.theillusivec4.curios:curios-neoforge:${curios}"
+ }
+ // -PqaMods=<folder>: extra mod jars (Create, Farmer's Delight, Mekanism) for the server QA run with compat loaded.
+ def qaMods=providers.gradleProperty('qaMods')
+ if(qaMods.isPresent()) runtimeOnly fileTree(dir:qaMods.get(),include:'*.jar')
+ // -Pjei: JEI in the dev runs, so Trees' crossing and species pages show the Groves trees; -Pjeishot adds the page screenshot kit.
+ if(providers.gradleProperty('jei').isPresent()) {if(classic) modRuntimeOnly "mezz.jei:jei-${mcTarget}-forge:${jeiVersion}" else runtimeOnly "mezz.jei:jei-${mcTarget}-neoforge:${jeiVersion}"}
+ if(providers.gradleProperty('jeishot').isPresent()) runtimeOnly files("H:/AI_MC_Modding/_toolkit/jeikit/jeishot/jeishot-1.0.0${mcTarget.startsWith('26')?'':'-'+mcTarget}.jar")
+}
+if(providers.gradleProperty('qa').isPresent()) {
+ sourceSets {validation {
+  java.srcDir "build/${mcTarget}/generated/validation/java"
+  resources.srcDir "build/${mcTarget}/generated/validation/resources"
+  compileClasspath+=sourceSets.main.output+configurations.compileClasspath
+  runtimeClasspath+=sourceSets.main.output+configurations.runtimeClasspath
+ }}
+ env.mods {nemora_validation {sourceSet(sourceSets.validation)}}
+ env.runs.configureEach {systemProperty 'groves.qa.target',mcTarget;systemProperty 'groves.qa.client',providers.gradleProperty('clientqa').isPresent().toString()}
+ // -Pclientqa: the hidden-client look check (tools/check_client.py); the test launch guard keeps its window hidden, unfocused and off the mouse.
+ if(providers.gradleProperty('clientqa').isPresent()) env.runs.client.jvmArgument('-javaag'+'ent:'+file('../ComplicatedTrees/build/quiet/quiet-guard.jar').absolutePath)
+ tasks.named('compileValidationJava'){dependsOn 'prepareSources'}
+ tasks.named('processValidationResources'){dependsOn 'prepareSources'}
+}
+if(providers.gradleProperty('jeishot').isPresent()) {env.runs.client.systemProperty('jeishot.ns','complicated_trees');env.runs.client.systemProperty('jeishot.every','complicated_trees:breeding');env.runs.client.systemProperty('jeishot.search','Featherleaf|Cinnamon|Emberwood')}
+
+// Release jar name: <modid>-<mc>-<version>.jar, the same format for every mod and MC version
+afterEvaluate {
+    def releaseVersion = project.version.toString().replaceFirst(/\+(?:mc)?\d+(?:\.\d+)*/, '').replaceFirst(/-(?:neoforge|forge|fabric)$/, '')
+    def releaseJar = ['remapJar', 'reobfJar', 'jar'].collect { tasks.findByName(it) }.find { it instanceof AbstractArchiveTask }
+    if (releaseJar != null) releaseJar.archiveFileName.set("nemora-${mcTarget}-${releaseVersion}.jar")
+}
